@@ -1,0 +1,255 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # Lint
+  # ---------------------------------------------------------------------------
+
+  lint-backend:
+    name: Lint backend (ruff)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install uv
+        run: pip install uv
+      - name: Install dev dependencies
+        run: uv pip install --system -e ".[dev]"
+      - name: ruff check
+        run: ruff check src tests
+      - name: ruff format check
+        run: ruff format --check src tests
+
+  lint-bot:
+    name: Lint bot (ruff)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: bot
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install uv
+        run: pip install uv
+      - name: Install dev dependencies
+        run: uv pip install --system -e ".[dev]"
+      - name: ruff check
+        run: ruff check src tests
+      - name: ruff format check
+        run: ruff format --check src tests
+
+  lint-admin:
+    name: Lint admin (ESLint)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: admin
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check admin directory exists
+        id: admin_check
+        run: |
+          if [ -f "package.json" ]; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/setup-node@v4
+        if: steps.admin_check.outputs.exists == 'true'
+        with:
+          node-version: "20"
+          cache: "npm"
+          cache-dependency-path: admin/package-lock.json
+      - name: Install dependencies
+        if: steps.admin_check.outputs.exists == 'true'
+        run: npm ci
+      - name: Run lint
+        if: steps.admin_check.outputs.exists == 'true'
+        run: npm run lint
+
+  # ---------------------------------------------------------------------------
+  # Unit tests (fast — no Docker)
+  # ---------------------------------------------------------------------------
+
+  test-backend-unit:
+    name: Backend unit tests
+    runs-on: ubuntu-latest
+    needs: lint-backend
+    defaults:
+      run:
+        working-directory: backend
+    env:
+      BACKEND_INTERNAL_TOKEN: test-internal-token
+      ADMIN_JWT_SECRET: test-jwt-secret-ci
+      DATABASE_URL: postgresql+asyncpg://app:app@localhost:5432/app_test
+      REDIS_URL: redis://localhost:6379/9
+      S3_ENDPOINT_URL: http://localhost:9000
+      S3_ACCESS_KEY_ID: minioadmin
+      S3_SECRET_ACCESS_KEY: minioadmin
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install uv
+        run: pip install uv
+      - name: Install dependencies
+        run: uv pip install --system -e ".[dev]"
+      - name: Run unit tests
+        run: pytest -m "not integration" -v --tb=short
+
+  test-bot-unit:
+    name: Bot unit tests
+    runs-on: ubuntu-latest
+    needs: lint-bot
+    defaults:
+      run:
+        working-directory: bot
+    env:
+      BOT_TOKEN: "0000:test"
+      BACKEND_URL: http://backend.test
+      BACKEND_INTERNAL_TOKEN: test-internal-token
+      REDIS_URL: redis://localhost:6379/9
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install uv
+        run: pip install uv
+      - name: Install dependencies
+        run: uv pip install --system -e ".[dev]"
+      - name: Run unit tests
+        run: pytest -m "not integration" -v --tb=short
+
+  # ---------------------------------------------------------------------------
+  # Integration tests (Docker required — testcontainers)
+  # ---------------------------------------------------------------------------
+
+  test-backend-integration:
+    name: Backend integration tests
+    runs-on: ubuntu-latest
+    needs: test-backend-unit
+    defaults:
+      run:
+        working-directory: backend
+    env:
+      BACKEND_INTERNAL_TOKEN: test-internal-token
+      ADMIN_JWT_SECRET: test-jwt-secret-ci
+      # Actual URLs are injected by testcontainers at runtime
+      DATABASE_URL: postgresql+asyncpg://app:app@localhost:5432/app_test
+      REDIS_URL: redis://localhost:6379/9
+      S3_ENDPOINT_URL: http://localhost:9000
+      S3_ACCESS_KEY_ID: minioadmin
+      S3_SECRET_ACCESS_KEY: minioadmin
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install uv
+        run: pip install uv
+      - name: Install dependencies
+        run: uv pip install --system -e ".[dev]" boto3
+      - name: Run integration tests
+        run: pytest -m integration -v --tb=short
+        timeout-minutes: 10
+
+  test-bot-integration:
+    name: Bot integration tests
+    runs-on: ubuntu-latest
+    needs: test-bot-unit
+    defaults:
+      run:
+        working-directory: bot
+    env:
+      BOT_TOKEN: "0000:test"
+      BACKEND_URL: http://backend.test
+      BACKEND_INTERNAL_TOKEN: test-internal-token
+      REDIS_URL: redis://localhost:6379/9
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install uv
+        run: pip install uv
+      - name: Install dependencies
+        run: uv pip install --system -e ".[dev]"
+      - name: Run integration tests
+        run: pytest -m integration -v --tb=short
+
+  # ---------------------------------------------------------------------------
+  # Admin build / test
+  # ---------------------------------------------------------------------------
+
+  test-admin:
+    name: Admin panel build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: admin
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check admin directory exists
+        id: admin_check
+        run: |
+          if [ -f "package.json" ]; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/setup-node@v4
+        if: steps.admin_check.outputs.exists == 'true'
+        with:
+          node-version: "20"
+          cache: "npm"
+          cache-dependency-path: admin/package-lock.json
+      - name: Install dependencies
+        if: steps.admin_check.outputs.exists == 'true'
+        run: npm ci
+      - name: Build
+        if: steps.admin_check.outputs.exists == 'true'
+        run: npm run build
+      - name: Run tests
+        if: steps.admin_check.outputs.exists == 'true'
+        run: npm test --if-present
+
+  # ---------------------------------------------------------------------------
+  # Docker compose smoke build
+  # ---------------------------------------------------------------------------
+
+  build-docker:
+    name: Docker compose build (smoke)
+    runs-on: ubuntu-latest
+    needs:
+      - test-backend-unit
+      - test-bot-unit
+    steps:
+      - uses: actions/checkout@v4
+      - name: Create minimal .env for build
+        run: |
+          cat > .env <<EOF
+          BACKEND_INTERNAL_TOKEN=ci-token
+          ADMIN_JWT_SECRET=ci-jwt-secret
+          DATABASE_URL=postgresql+asyncpg://app:app@postgres:5432/app
+          REDIS_URL=redis://redis:6379/0
+          S3_ENDPOINT_URL=http://minio:9000
+          S3_ACCESS_KEY_ID=minioadmin
+          S3_SECRET_ACCESS_KEY=minioadmin
+          BOT_TOKEN=0000:ci
+          EOF
+      - name: Build all images
+        run: docker compose build --parallel
